@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Author: Cali (CaliMiller)
+# License: MIT
+#
+# Shared by every script in this repo. Loaded from a ct/ script with:
+#   _cs_source_func "shared/rad.func"
+
+# rad_default_ctid - suggest a container ID in the home numbering scheme:
+# one digit for the node, then three that count up (RadServe3 = 3105, 3106, ...).
+# Only a suggestion: Advanced Install still lets you type another one. On any
+# other host, or when var_ctid is already set, it does nothing.
+rad_default_ctid() {
+  [[ -z "${var_ctid:-}" ]] || return 0
+  command -v pveversion >/dev/null 2>&1 || return 0
+
+  local prefix host last id file
+  host="$(hostname -s 2>/dev/null)" || return 0
+  case "${host,,}" in
+  radserve1) prefix=1 ;;
+  radserve2) prefix=2 ;;
+  radserve3) prefix=3 ;;
+  powerhouse) prefix=4 ;;
+  *) return 0 ;;
+  esac
+
+  # Every guest in the cluster, whichever node it lives on now.
+  last="${prefix}099"
+  for file in "${RAD_PVE_DIR:-/etc/pve}"/nodes/*/{lxc,qemu-server}/*.conf; do
+    id="${file##*/}"
+    id="${id%.conf}"
+    [[ "$id" =~ ^${prefix}[0-9]{3}$ ]] && ((id > last)) && last="$id"
+  done
+  ((last < prefix * 1000 + 999)) && var_ctid="$((last + 1))"
+  return 0
+}
+
+# rad_input <title> <text> <current value> - text box; prints the answer.
+# Non-zero when the user picks Back/Esc.
+rad_input() {
+  whiptail --backtitle "Proxmox VE Helper Scripts [${APP}]" --title "$1" \
+    --ok-button "Next" --cancel-button "Keep default" \
+    --inputbox "\n$2" 13 68 "$3" 3>&1 1>&2 2>&3
+}
+
+# rad_password <title> <text> - the same, hidden.
+rad_password() {
+  whiptail --backtitle "Proxmox VE Helper Scripts [${APP}]" --title "$1" \
+    --ok-button "Next" --cancel-button "Back" \
+    --passwordbox "\n$2" 12 68 3>&1 1>&2 2>&3
+}
