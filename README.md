@@ -17,10 +17,15 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/proxmox-scrip
 - **Settings and chats:** `/opt/sillytavern_data`, which updates leave alone
 - **Update:** run `update` inside the container
 
+## After Effects render farm
+
+Send After Effects renders from a Mac to a Windows PC or VM. See [render-farm](render-farm/README.md).
+
 ## Layout
 
 | Folder | Contents |
 | --- | --- |
 | `ct/` | Scripts you run on the Proxmox node |
 | `install/` | What runs inside the new container |
+| `render-farm/` | After Effects render worker and the Mac script that feeds it |
 | `shared/` | Helpers used by every script here |
