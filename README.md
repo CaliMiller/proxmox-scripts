@@ -1,17 +1,33 @@
 # proxmox-scripts
 
-Install scripts for Proxmox VE. Run each command in a Proxmox node's shell as root.
+Install scripts for Proxmox VE that run on the [community-scripts](https://community-scripts.org/) engine, so they have the same menu: Default Install, Advanced Install, saved defaults and an `update` command inside the container.
 
-| App | What it is | Menu |
-| --- | --- | --- |
-| [SillyTavern](#sillytavern) | Chat interface for AI models | community-scripts |
-| [Lighthouse Beacon](#lighthouse-beacon) | Daily headline videos for digital signage | Step-by-step questions |
-| [Fast Dissem](#fast-dissem) | Posts YouTube videos and weather alerts to Bluesky and Mastodon | Step-by-step questions |
-| [God's Eye View](#gods-eye-view) | Live 3D globe in the browser | Settings in the command |
+These are not official community-scripts. The wizard says so when it starts; choose **Continue**.
 
-Scripts marked **community-scripts** run on the [community-scripts](https://community-scripts.org/) engine, so they have the same menu: Default Install, Advanced Install, saved defaults and an `update` command inside the container. They are not official community-scripts. The wizard says so when it starts; choose **Continue**.
+| App | What it is |
+| --- | --- |
+| [SillyTavern](#sillytavern) | Chat interface for AI models |
+| [Lighthouse Beacon](#lighthouse-beacon) | Daily headline videos for digital signage |
+| [Fast Dissem](#fast-dissem) | Posts YouTube videos and weather alerts to Bluesky and Mastodon |
+| [God's Eye View](#gods-eye-view) | Live 3D globe in the browser |
 
-The others live in their apps' own repos and make the container themselves.
+**To install,** run an app's command in a Proxmox node's shell as root. **To update,** run `update` inside its container.
+
+### Containers made by an older installer
+
+Lighthouse Beacon, Fast Dissem and God's Eye View containers made before these scripts can switch over without reinstalling. Back up the container first, then run the app's command **inside the container** once:
+
+```bash
+pct enter <CTID>
+apt update && apt install -y curl
+# now paste the app's command from below
+```
+
+It updates the app, keeps its settings and data, and adds the `update` command for next time. Debian 12 containers are fine.
+
+### If you changed an app's code
+
+Updates keep your edits when they can, and stop without changing anything when they can't. To drop your edits and update anyway, run `var_discard_local=yes update`. A copy is saved in `/root` first.
 
 ## SillyTavern
 
@@ -27,38 +43,37 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/proxmox-scrip
 ## Lighthouse Beacon
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/lighthouse-beacon/main/install/proxmox-lxc.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/proxmox-scripts/main/ct/lighthousebeacon.sh)"
 ```
 
-- **Defaults:** Debian 13 (12 on older Proxmox), 2 cores, 2 GB RAM, 8 GB disk, port 8080
-- **Access:** no login until you set a password in `/etc/default/lighthouse-beacon`
-- **Update**, from the node: `pct exec <CTID> -- bash -c 'cd /root/lighthouse-beacon-src && git pull && bash install/install.sh'`
+- **Defaults:** Debian 13, 2 cores, 2 GB RAM, 8 GB disk, port 8080
+- **Access:** no login. Advanced Install can change the port and set a password.
+- **Settings and data:** `/var/lib/lighthouse-beacon`, which updates leave alone
 - **Guide:** [lighthouse-beacon](https://github.com/CaliMiller/lighthouse-beacon#readme)
 
 ## Fast Dissem
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/FastDissem/main/deploy/proxmox-lxc.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/proxmox-scripts/main/ct/fastdissem.sh)"
 ```
 
-- **Defaults:** newest Debian your node supports, 1 core, 512 MB RAM, 4 GB disk, port 8787
+- **Defaults:** Debian 13, 1 core, 512 MB RAM, 4 GB disk, port 8787
 - **Access:** a password is made for you and shown at the end
-- **Update**, from the node: `pct exec <CTID> -- bash /opt/fast_dissem/deploy/install.sh`
+- **Advanced Install** can change the port or choose the beta version. Updates stay on the version you chose.
+- **Settings and history:** `/opt/fast_dissem/data`, which updates leave alone
 - **Guide:** [FastDissem](https://github.com/CaliMiller/FastDissem#readme)
 
 ## God's Eye View
 
-An installer for [bilawalsidhu/gods-eye-view](https://github.com/bilawalsidhu/gods-eye-view), kept on my fork.
-
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/gods-eye-view/proxmox-lxc-installer/scripts/proxmox-lxc.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/proxmox-scripts/main/ct/godseyeview.sh)"
 ```
 
-- **Defaults:** Debian 12, 2 cores, 2 GB RAM, 10 GB disk, port 4173. It shows a summary before changing anything.
-- **Change a default** by putting it in front of the command, such as `CTID=210 DISK=20 bash -c ...`
+- **Defaults:** Debian 13, 2 cores, 2 GB RAM, 10 GB disk, port 4173
 - **Access:** no login, and anyone who can open it can use your API keys. Keep it on your home network.
-- **Update**, from the node: `pct exec <CTID> -- /usr/local/bin/gev-update`
-- **Guide:** [PROXMOX.md](https://github.com/CaliMiller/gods-eye-view/blob/proxmox-lxc-installer/docs/PROXMOX.md)
+- **Advanced Install** can change the port, add host names and choose which of your devices may change the API keys
+- **API keys:** `/opt/gods-eye-view/.env`, which updates leave alone
+- **App:** [bilawalsidhu/gods-eye-view](https://github.com/bilawalsidhu/gods-eye-view)
 
 ## After Effects render farm
 

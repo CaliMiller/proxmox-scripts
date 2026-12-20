@@ -48,3 +48,108 @@ rad_password() {
     --ok-button "Next" --cancel-button "Back" \
     --passwordbox "\n$2" 12 68 3>&1 1>&2 2>&3
 }
+
+# rad_port <title> <text> <current value> - asks for a port until it is valid; prints it.
+rad_port() {
+  local answer
+  while true; do
+    answer=$(rad_input "$1" "$2 (1024-65535)" "$3") || answer="$3"
+    if [[ "$answer" =~ ^[1-9][0-9]{3,4}$ ]] && ((answer >= 1024 && answer <= 65535)); then
+      printf '%s' "$answer"
+      return 0
+    fi
+    whiptail --msgbox "Port must be a number from 1024 to 65535." 8 58 1>&2 2>/dev/tty
+  done
+}
+
+# rad_accept_debian <version>... - let an existing container on an older Debian
+# update without the engine's "wrong OS version" stop. Use it only for versions
+# the app still supports. New containers still get var_version. Call it after
+# var_version is set.
+rad_accept_debian() {
+  command -v pveversion >/dev/null 2>&1 && return 0
+  local id ver want
+  id="$(. /etc/os-release 2>/dev/null && echo "${ID:-}")"
+  ver="$(. /etc/os-release 2>/dev/null && echo "${VERSION_ID:-}")"
+  for want in "$@"; do
+    [[ "$id" == "debian" && "$ver" == "$want" ]] && var_version="$ver"
+  done
+  return 0
+}
+
+# rad_git_pull <folder> - bring an app's git checkout up to date, keeping its
+# branch and any local edits. Returns non-zero, with the folder exactly as it
+# was, when that is not possible.
+#
+# Local edits are also saved as a patch in /root. With var_discard_local=yes they
+# are only saved, and the app goes back to the official code.
+rad_git_pull() {
+  local dir="$1" name owner branch old new patch=""
+  name="$(basename "$dir")"
+  owner="$(stat -c %U "$dir")"
+  _rad_git() {
+    local -a cmd=(git -C "$dir" -c user.name=update -c user.email=update@localhost)
+    # git refuses a checkout that belongs to someone else, root included.
+    [[ "$owner" == "root" ]] || cmd=(runuser -u "$owner" -- env HOME="$(getent passwd "$owner" | cut -d: -f6)" "${cmd[@]}")
+    "${cmd[@]}" "$@"
+  }
+
+  if ! branch="$(_rad_git symbolic-ref --quiet --short HEAD)"; then
+    msg_error "$dir is not on a branch, so it cannot be updated automatically"
+    return 1
+  fi
+  if ! _rad_git fetch --quiet origin "$branch"; then
+    msg_error "Could not download '$branch' from $(_rad_git remote get-url origin 2>/dev/null)"
+    return 1
+  fi
+  old="$(_rad_git rev-parse HEAD)"
+  new="$(_rad_git rev-parse FETCH_HEAD)"
+
+  if ! _rad_git diff --quiet HEAD --; then
+    patch="/root/${name}-local-changes-$(date +%Y%m%d-%H%M%S).patch"
+    (umask 077 && _rad_git diff --binary HEAD -- >"$patch") || return 1
+  fi
+
+  if [[ "${var_discard_local:-no}" == "yes" ]]; then
+    _rad_git tag -f "before-update-$(date +%Y%m%d-%H%M%S)" "$old" >/dev/null || return 1
+    _rad_git reset --quiet --hard "$new" || return 1
+    [[ -z "$patch" ]] || msg_warn "Local changes removed. A copy is in $patch"
+    return 0
+  fi
+
+  if _rad_git merge-base --is-ancestor "$new" "$old"; then
+    [[ -z "$patch" ]] || rm -f "$patch" # nothing to pull, so the edits were never at risk
+    return 0
+  fi
+  if ! _rad_git merge-base --is-ancestor "$old" "$new"; then
+    [[ -z "$patch" ]] || rm -f "$patch"
+    msg_error "$dir has its own commits that the official version does not. Nothing was changed."
+    return 1
+  fi
+
+  [[ -z "$patch" ]] || _rad_git stash push --quiet || return 1
+  if _rad_git merge --quiet --ff-only "$new" >/dev/null 2>&1 &&
+    { [[ -z "$patch" ]] || _rad_git stash pop --quiet >/dev/null 2>&1; }; then
+    [[ -z "$patch" ]] || msg_ok "Kept your local changes (copy in $patch)"
+    return 0
+  fi
+
+  _rad_git reset --quiet --hard "$old"
+  if [[ -n "$patch" ]]; then
+    _rad_git stash pop --quiet >/dev/null 2>&1 || msg_warn "Your local changes are in $patch"
+    msg_error "The new version changes the same lines as your local changes. Nothing was updated."
+    msg_warn "To drop your changes and update: var_discard_local=yes update"
+  else
+    msg_error "The new version could not be put in place. Nothing was updated."
+  fi
+  return 1
+}
+
+# rad_banner - hand our own banner to the engine, which otherwise looks for one in
+# the community-scripts repo and prints a 404. Call it before header_info.
+rad_banner() {
+  local file
+  file="$(declare -f community_scripts_dir >/dev/null 2>&1 && community_scripts_dir || echo /usr/local/community-scripts)/headers/ct/$(echo "${APP,,}" | tr -d ' ')"
+  [[ -s "$file" ]] && return 0
+  { mkdir -p "$(dirname "$file")" && printf '%s\n' "$_CS_FALLBACK_HEADER" >"$file"; } 2>/dev/null || true
+}
