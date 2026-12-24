@@ -75,6 +75,19 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/proxmox-scrip
 - **API keys:** `/opt/gods-eye-view/.env`, which updates leave alone
 - **App:** [bilawalsidhu/gods-eye-view](https://github.com/bilawalsidhu/gods-eye-view)
 
+## NAS backup
+
+Automatic backups of the whole cluster to a NAS. Run it on one node:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/proxmox-scripts/main/tools/nas-backup.sh)"
+```
+
+- **Set up** asks where, when, how many to keep and what to skip, then makes a Proxmox backup job for every VM and container, including ones added later. It also saves each node's own settings.
+- **Run** starts a full backup. **Status** shows the age of every backup. **Remove** stops the schedule and keeps the files.
+- **Node settings** are saved in `host-backups/` on the NAS. They contain keys and passwords, so keep that share private.
+- **Needs** the NAS added under Datacenter > Storage first
+
 ## After Effects render farm
 
 Send After Effects renders from a Mac to a Windows PC or VM. See [render-farm](render-farm/README.md).
@@ -86,4 +99,5 @@ Send After Effects renders from a Mac to a Windows PC or VM. See [render-farm](r
 | `ct/` | Scripts you run on the Proxmox node |
 | `install/` | What runs inside the new container |
 | `render-farm/` | After Effects render worker and the Mac script that feeds it |
+| `tools/` | Maintenance scripts you run on a Proxmox node |
 | `shared/` | Helpers used by every script here |
