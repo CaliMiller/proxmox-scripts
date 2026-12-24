@@ -83,7 +83,8 @@ Automatic backups of the whole cluster to a NAS. Run it on one node:
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/proxmox-scripts/main/tools/nas-backup.sh)"
 ```
 
-- **Set up** asks where, when, how many to keep and what to skip, then makes a Proxmox backup job for every VM and container, including ones added later. It also saves each node's own settings.
+- **Set up** asks where, when, how many to keep and what to skip, then makes Proxmox backup jobs for every VM and container, including ones added later. It also saves each node's own settings.
+- **Nodes take turns:** each one starts an hour after the one before it, or a gap you choose. After adding a node to the cluster, run Set up again.
 - **Run** starts a full backup. **Status** shows the age of every backup. **Remove** stops the schedule and keeps the files.
 - **Node settings** are saved in `host-backups/` on the NAS. They contain keys and passwords, so keep that share private.
 - **Needs** the NAS added under Datacenter > Storage first

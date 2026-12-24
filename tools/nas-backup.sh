@@ -3,7 +3,8 @@
 # License: MIT
 #
 # Sets up automatic backups to a NAS for a whole Proxmox cluster:
-#   1. a Proxmox backup job for every VM and container, new ones included
+#   1. a Proxmox backup job per node for every VM and container, new ones
+#      included, with start times spread out so the NAS isn't hit all at once
 #   2. a small archive of each node's own settings, which Proxmox doesn't back up
 #
 # Run it on one node:
@@ -43,6 +44,22 @@ cfg_get() {
   awk -v id="$2" -v key="$3" '
     /^[^[:space:]#]/ { on = ($2 == id); next }
     on && $1 == key { $1 = ""; sub(/^ /, ""); print; exit }' "$1" 2>/dev/null
+}
+
+# Every backup job made by this script. Older versions made one job for all nodes.
+jobs() { awk -v j="$JOB" '$1 == "vzdump:" && ($2 == j || index($2, j "-") == 1) { print $2 }' "$PVE/jobs.cfg" 2>/dev/null; }
+# A setting that is the same in all of them: job_get <key>
+job_get() { cfg_get "$PVE/jobs.cfg" "$(jobs | head -1)" "$1"; }
+
+# Start time for the Nth node: slot <weekly|daily> <day> <HH:MM> <minutes later>
+slot() {
+  local days=(mon tue wed thu fri sat sun) i h=${3%:*} m=${3#*:} mins
+  mins=$((10#$h * 60 + 10#$m + $4))
+  if [[ $1 == weekly ]]; then
+    for i in "${!days[@]}"; do [[ ${days[i]} == "$2" ]] && break; done
+    printf '%s ' "${days[(i + mins / 1440) % 7]}"
+  fi
+  printf '%02d:%02d\n' $((mins / 60 % 24)) $((mins % 60))
 }
 
 nas_storages() { awk '/^(cifs|nfs):/ { sub(":", "", $1); print $2, $1 }' "$PVE/storage.cfg"; }
@@ -181,7 +198,7 @@ UNIT_EOF
 # ---------- menu actions ----------
 
 setup() {
-  local list=() id type storage content limited every day time calendar keep monthly line skip_sel skip
+  local list=() id type storage content limited every day="" time gap calendar plan="" n=0 id_ keep monthly line skip_sel skip
   while read -r id type; do list+=("$id" "$type share"); done < <(nas_storages)
   ((${#list[@]})) || die "Proxmox has no NAS storage yet. Add it under Datacenter > Storage > Add > SMB/CIFS, then run this again."
   storage=$(wt --menu "Where should the backups go?" 14 60 5 "${list[@]}") || cancel
@@ -199,6 +216,13 @@ setup() {
   calendar="$time"
   [[ $every == weekly ]] && calendar="$day $time"
 
+  gap=$(wt --default-item 60 --menu "Take turns, so the nodes don't all use the NAS at once?\n\nEach node starts this long after the one before it:" 16 66 5 \
+    30 "30 minutes" 60 "1 hour (recommended)" 120 "2 hours" 180 "3 hours" 0 "No, start all of them together") || cancel
+  while read -r node _; do
+    plan+="\n  $node: $(slot "$every" "$day" "$time" $((n * gap)))"
+    n=$((n + 1))
+  done < <(nodes)
+
   while :; do
     keep=$(wt --inputbox "How many recent backups of each one should be kept?" 10 60 "$([[ $every == weekly ]] && echo 4 || echo 7)") || cancel
     [[ $keep =~ ^[1-9][0-9]?$ ]] && break
@@ -210,7 +234,7 @@ setup() {
 
   # Guests to leave out. A VM on a whole physical drive starts ticked, because all of the drive would be copied.
   local items=() vmid node kind name gib flags note total=0 mps="" old
-  old=",$(cfg_get "$PVE/jobs.cfg" "$JOB" exclude),"
+  old=",$(job_get exclude),"
   while IFS='|' read -r vmid node kind name gib flags; do
     note=""
     [[ $flags == *gpu* ]] && note=" [GPU/PCI]"
@@ -228,7 +252,7 @@ setup() {
   while IFS='|' read -r vmid node kind name gib flags; do
     [[ ",$skip," == *",$vmid,"* ]] || total=$((total + gib))
   done < <(guests)
-  line="Save to:  $storage\nWhen:     $every, $calendar\nKeep:     $keep recent"
+  line="Save to:  $storage\nWhen:     $every$plan\nKeep:     $keep recent"
   ((monthly)) && line+=" + $monthly monthly"
   line+="\nSkip:     ${skip:-nothing}\nDisks:    ${total}G in all (each backup is smaller: empty space is skipped and the rest compressed)"
   [[ -n $mps ]] && line+="\n\nExtra storage volumes in these containers are NOT included unless you tick Backup on the volume:$mps"
@@ -243,18 +267,29 @@ setup() {
   fi
   if [[ -n $limited ]]; then pvesm set "$storage" --delete nodes || die "Couldn't open $storage to every node."; fi
 
-  local args=(--schedule "$calendar" --storage "$storage" --all 1 --mode snapshot --compress zstd --enabled 1
+  local common=(--storage "$storage" --all 1 --mode snapshot --compress zstd --enabled 1
     --repeat-missed 1 --prune-backups "keep-last=$keep$( ((monthly)) && echo ",keep-monthly=$monthly")"
     --notes-template '{{guestname}} on {{node}}' --comment "Set up by nas-backup.sh")
-  if [[ -n $(cfg_get "$PVE/jobs.cfg" "$JOB" schedule) ]]; then
-    if [[ -n $skip ]]; then args+=(--exclude "$skip")
-    elif [[ $old != ",," ]]; then args+=(--delete exclude); fi
-    pvesh set "/cluster/backup/$JOB" "${args[@]}" || die "Couldn't change the backup job."
-  else
+  local args made=" "
+  n=0
+  while read -r node _ <&3; do
+    id_="$JOB-$node"
+    args=(--node "$node" --schedule "$(slot "$every" "$day" "$time" $((n * gap)))" "${common[@]}")
     [[ -n $skip ]] && args+=(--exclude "$skip")
-    pvesh create /cluster/backup --id "$JOB" "${args[@]}" || die "Couldn't create the backup job."
-  fi
-  ok "Backup job saved. You can see it under Datacenter > Backup."
+    if jobs | grep -x "$id_" >/dev/null; then
+      [[ -z $skip && -n $(cfg_get "$PVE/jobs.cfg" "$id_" exclude) ]] && args+=(--delete exclude)
+      pvesh set "/cluster/backup/$id_" "${args[@]}" || die "Couldn't change the backup job for $node."
+    else
+      pvesh create /cluster/backup --id "$id_" "${args[@]}" || die "Couldn't create the backup job for $node."
+    fi
+    made+="$id_ "
+    n=$((n + 1))
+  done 3< <(nodes)
+  # Only now that the new jobs exist: drop the old all-in-one job, and jobs for nodes that are gone
+  for id_ in $(jobs); do
+    [[ $made == *" $id_ "* ]] || pvesh delete "/cluster/backup/$id_" || die "Couldn't remove the old job $id_, so some guests may be backed up twice."
+  done
+  ok "Backup jobs saved. You can see them under Datacenter > Backup."
 
   local tmp online ip failed=""
   tmp=$(mktemp -d)
@@ -271,15 +306,15 @@ setup() {
   rm -rf "$tmp"
   [[ -z $failed ]] || warn "Run Set up again when these are ready:$failed"
   echo
-  info "The first full backup runs at: $calendar. To start one now, choose "run" from this menu."
+  info "The first full backup starts at: $calendar. To start one now, choose run from this menu."
 }
 
 run_now() {
   local storage prune skip node online ip cmd=""
-  storage=$(cfg_get "$PVE/jobs.cfg" "$JOB" storage)
+  storage=$(job_get storage)
   [[ -n $storage ]] || die "Set it up first."
-  prune=$(cfg_get "$PVE/jobs.cfg" "$JOB" prune-backups)
-  skip=$(cfg_get "$PVE/jobs.cfg" "$JOB" exclude)
+  prune=$(job_get prune-backups)
+  skip=$(job_get exclude)
   wt --yesno "Back up every VM and container now, one node at a time?\n\nThis can take hours. It keeps going if you close this window." 12 70 || cancel
   while read -r node online ip; do
     [[ $online == 1 ]] || { warn "$node is offline and will be missed."; continue; }
@@ -287,7 +322,7 @@ run_now() {
   done < <(nodes)
   systemctl reset-failed rad-backup-now 2>/dev/null
   systemd-run -q --unit=rad-backup-now bash -c "$cmd" || die "Couldn't start it. Is one already running?"
-  ok "Started. Watch it under Tasks at the bottom of the Proxmox page. When it's done, choose "status" here."
+  ok "Started. Watch it under Tasks at the bottom of the Proxmox page. When it's done, choose status here."
 }
 
 # Newest file's age in days, from the date in its name. Empty if there is none.
@@ -300,17 +335,25 @@ age_days() {
 }
 
 status() {
-  local storage base schedule skip limit bad=0 vmid node kind name gib flags type age online ip
-  storage=$(cfg_get "$PVE/jobs.cfg" "$JOB" storage)
+  local id storage base schedule skip limit bad=0 vmid node kind name gib flags type age online ip
+  storage=$(job_get storage)
   [[ -n $storage ]] || die "Not set up yet."
-  schedule=$(cfg_get "$PVE/jobs.cfg" "$JOB" schedule)
-  skip=$(cfg_get "$PVE/jobs.cfg" "$JOB" exclude)
+  schedule=$(job_get schedule)
+  skip=$(job_get exclude)
   base=$(storage_path "$storage")
   pvesm status --storage "$storage" >/dev/null 2>&1
   mountpoint -q "$base" || die "The NAS isn't mounted at $base, so backups can't run."
   [[ $schedule =~ ^[a-z]{3}\  ]] && limit=8 || limit=2
-  [[ $(cfg_get "$PVE/jobs.cfg" "$JOB" enabled) == 0 ]] && { warn "The backup job is turned OFF."; bad=1; }
-  echo; info "Schedule: $schedule   NAS: $storage, $(df -h --output=avail "$base" | tail -1 | tr -d ' ') free"; echo
+  echo; info "NAS: $storage, $(df -h --output=avail "$base" | tail -1 | tr -d ' ') free"
+  for id in $(jobs); do
+    node=$(cfg_get "$PVE/jobs.cfg" "$id" node)
+    if [[ $(cfg_get "$PVE/jobs.cfg" "$id" enabled) == 0 ]]; then warn "The backup job for ${node:-every node} is turned OFF."; bad=1
+    else info "${node:-every node}: $(cfg_get "$PVE/jobs.cfg" "$id" schedule)"; fi
+  done
+  while read -r node _; do
+    jobs | grep -xE "$JOB(-$node)?" >/dev/null || { warn "$node has NO BACKUP JOB. Run Set up again."; bad=1; }
+  done < <(nodes)
+  echo
   while IFS='|' read -r vmid node kind name gib flags; do
     if [[ ",$skip," == *",$vmid,"* ]]; then echo "        $vmid $name: skipped on purpose"; continue; fi
     [[ $kind == CT ]] && type=lxc || type=qemu
@@ -331,9 +374,9 @@ status() {
 }
 
 remove() {
-  local node online ip
+  local id node online ip
   wt --yesno "Stop the automatic backups?\n\nBackups already on the NAS are kept." 10 60 || cancel
-  pvesh delete "/cluster/backup/$JOB" 2>/dev/null
+  for id in $(jobs); do pvesh delete "/cluster/backup/$id" || die "Couldn't remove the backup job $id."; done
   while read -r node online ip <&3; do
     [[ $online == 1 ]] || { warn "$node is offline, so it wasn't cleaned up."; continue; }
     on_node "$node" "$ip" "systemctl disable -q --now rad-host-backup.timer; rm -f $WORKER $CONF $UNIT.service $UNIT.timer; systemctl daemon-reload" </dev/null
