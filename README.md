@@ -89,6 +89,19 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/proxmox-scrip
 - **Node settings** are saved in `host-backups/` on the NAS. They contain keys and passwords, so keep that share private.
 - **Needs** the NAS added under Datacenter > Storage first
 
+## UPS shutdown
+
+Shuts the cluster down safely when the power goes out, and starts it again when the power returns. Run it on one node:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/CaliMiller/proxmox-scripts/main/tools/ups-shutdown.sh)"
+```
+
+- **Set up** finds the node with the UPS's USB cable, then asks which nodes are on the UPS, when to shut down and whether the NAS listens too
+- **Order:** every node shuts down its VMs and containers, then itself. The node with the cable goes last and switches the UPS off.
+- **Fire drill** practices a power cut without turning anything off. **Status** shows the battery and that every node is listening.
+- **Guide:** [tools/ups-shutdown.md](tools/ups-shutdown.md), including the NAS and BIOS settings
+
 ## After Effects render farm
 
 Send After Effects renders from a Mac to a Windows PC or VM. See [render-farm](render-farm/README.md).
